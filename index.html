@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <!-- モバイルでズームさせない＆キーボード表示時のレイアウト崩れを防ぐ -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Minimal Python Editor</title>
+  
+  <!-- ブラウザ上でPythonを動かすための Pyodide -->
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+  
+  <style>
+    /* 洗練された控えめなダークカラーパレット */
+    :root {
+      --bg-color: #1e1e2e; 
+      --header-bg: #181825;
+      --text-color: #cdd6f4;
+      --accent-color: #89b4fa;
+      --border-color: #313244;
+      --output-bg: #11111b;
+      --error-color: #f38ba8;
+      --success-color: #a6e3a1;
+    }
+    
+    * { box-sizing: border-box; }
+    
+    body, html {
+      margin: 0; 
+      padding: 0; 
+      height: 100dvh; /* モバイルのツールバーを考慮した高さ設定 */
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--bg-color); 
+      color: var(--text-color);
+      display: flex; 
+      flex-direction: column; 
+      overflow: hidden;
+    }
+
+    /* ヘッダー */
+    #header {
+      display: flex; 
+      justify-content: space-between; 
+      align-items: center;
+      padding: 12px 16px; 
+      background-color: var(--header-bg); 
+      border-bottom: 1px solid var(--border-color);
+    }
+    #header h1 { 
+      margin: 0; 
+      font-size: 16px; 
+      font-weight: 500; 
+      color: #bac2de;
+      letter-spacing: 0.5px;
+    }
+    
+    /* 実行ボタン */
+    #run-btn {
+      background-color: var(--accent-color); 
+      color: #11111b;
+      border: none; 
+      border-radius: 6px; 
+      padding: 8px 20px; 
+      font-size: 14px; 
+      font-weight: bold;
+      cursor: pointer; 
+      transition: all 0.2s ease;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    #run-btn:active { transform: scale(0.96); }
+    #run-btn:disabled { 
+      background-color: #45475a; 
+      color: #a6adc8; 
+      cursor: not-allowed; 
+      transform: none;
+    }
+
+    /* エディターと出力のレイアウト */
+    #main-layout {
+      display: flex; 
+      flex-direction: column; 
+      flex: 1; 
+      height: calc(100dvh - 56px);
+    }
+
+    #editor-container {
+      flex: 1; 
+      overflow-y: auto; 
+      background-color: var(--bg-color); 
+      font-size: 15px;
+    }
+
+    /* 出力用ターミナル */
+    #output-container {
+      height: 35%; 
+      min-height: 120px;
+      border-top: 1px solid var(--border-color); 
+      background-color: var(--output-bg);
+      padding: 12px 16px; 
+      overflow-y: auto; 
+    }
+    #output {
+      margin: 0;
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; 
+      font-size: 13px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+    .error { color: var(--error-color); }
+    .system-msg { color: #6c7086; font-style: italic; }
+
+    /* CodeMirror（エディター）の微調整 */
+    .cm-editor { height: 100%; outline: none !important; }
+    .cm-scroller { font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; }
+  </style>
+</head>
+<body>
+
+  <!-- ヘッダー -->
+  <div id="header">
+    <h1>Python Play</h1>
+    <button id="run-btn" disabled>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M4 2v20l18-10z"/></svg>
+      Loading...
+    </button>
+  </div>
+
+  <!-- メインエリア -->
+  <div id="main-layout">
+    <div id="editor-container"></div>
+    <div id="output-container">
+      <pre id="output"><span class="system-msg">Setting up Python environment...</span></pre>
+    </div>
+  </div>
+
+  <script type="module">
+    // CodeMirror 6 と Python拡張、ダークテーマの読み込み
+    import { EditorView, basicSetup } from "https://esm.sh/codemirror@6.0.1";
+    import { python } from "https://esm.sh/@codemirror/lang-python@6.1.4";
+    import { oneDark } from "https://esm.sh/@codemirror/theme-one-dark@6.1.2";
+
+    // エディターの初期化
+    const editor = new EditorView({
+      doc: "def greet(name):\n    return f'Hello, {name}! 🚀'\n\n# 文字を入力すると予測変換が出ます\nprint(greet('Python'))\n",
+      extensions:[
+        basicSetup, // オートコンプリートや行番号などが含まれる
+        python(),
+        oneDark,
+        EditorView.theme({
+          "&": { backgroundColor: "transparent" },
+          ".cm-content": { caretColor: "var(--accent-color)" },
+          "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent-color)" }
+        })
+      ],
+      parent: document.getElementById("editor-container")
+    });
+
+    const outputElement = document.getElementById("output");
+    const runBtn = document.getElementById("run-btn");
+    let pyodide;
+
+    // HTMLエスケープ処理（出力を安全に表示するため）
+    function escapeHTML(str) {
+      return str.replace(/[&<>'"]/g, tag => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+      }[tag]));
+    }
+
+    // Python環境（Pyodide）のロード
+    async function init() {
+      try {
+        pyodide = await loadPyodide();
+        
+        // 標準出力・エラー出力をターミナルUIに紐付け
+        pyodide.setStdout({ batched: (msg) => { outputElement.innerHTML += escapeHTML(msg) + "\n"; } });
+        pyodide.setStderr({ batched: (msg) => { outputElement.innerHTML += `<span class="error">${escapeHTML(msg)}</span>\n`; } });
+        
+        outputElement.innerHTML = '<span class="system-msg">Ready.</span>\n';
+        runBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M4 2v20l18-10z"/></svg> Run';
+        runBtn.disabled = false;
+      } catch (err) {
+        outputElement.innerHTML = `<span class="error">Failed to initialize:\n${escapeHTML(err.toString())}</span>`;
+      }
+    }
+
+    // 実行ボタンの処理
+    runBtn.addEventListener("click", async () => {
+      if (!pyodide) return;
+      const code = editor.state.doc.toString();
+      
+      outputElement.innerHTML = ""; // 実行のたびに出力をクリア
+      runBtn.disabled = true;
+
+      try {
+        await pyodide.runPythonAsync(code);
+      } catch (err) {
+        // 構文エラーなどのPythonのエラーを表示
+        outputElement.innerHTML += `<span class="error">${escapeHTML(err.toString())}</span>\n`;
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    // 初期化スタート
+    init();
+  </script>
+</body>
+</html>
